@@ -4,9 +4,9 @@ Codex、Claude Code、Antigravity CLI（Gemini）を別々のコンテナに入�
 
 **できること**　本人のメンションへの個別回答、Codex が必要と判断したときの並列委任と再統合、テキストファイルの分析、コード案・資料原稿の作成、承認後の Markdown 公開。1件ずつ処理し、full の担当には同じスレッドで直近4件・最大5500文字の完了履歴を渡します。過去の添付内容は必要に応じて再指定します。
 
-**範囲**　専用ディレクトリ内のテキストが対象です。ホストのソース変更、任意コマンド、Git push、本番反映、Office形式の生成は提供しません。Web調査の可否はCLIの機能・権限に依存します。Slackスレッドを超えた記憶や作業の自動再開はありません。AIの結果は未検証の提案として扱ってください。
+**範囲**　専用ディレクトリ内のテキストが対象です。ホストのソース変更、任意コマンド、Git push、本番反映、Office形式の生成は提供しません。Web調査の可否はCLIの機能・権限に依存します。通常の会話でのSlackスレッドを超えた記憶や作業の自動再開はありません。AIの結果は未検証の提案として扱ってください。
 
-**公開先は [yukicreatearticle2026-cmd/AI_action](https://github.com/yukicreatearticle2026-cmd/AI_action) の main に固定されています。** フォークした場合もこの設定は変わりません。Slack で依頼に `!save` を付け、本人がボタンで承認すると、回答全文が一般公開されます。通常の質問は GitHub に送信しません。SQLite は bridge に内蔵されています。ホストへのデータベースのインストールは不要です。
+**非公開アプリには `!app` を使います。`!save` の公開先は [yukicreatearticle2026-cmd/AI_action](https://github.com/yukicreatearticle2026-cmd/AI_action) の main に固定されています。** フォークした場合もこの設定は変わりません。Slack で依頼に `!save` を付け、本人がボタンで承認すると、回答全文が一般公開されます。通常の質問は GitHub に送信しません。SQLite は bridge に内蔵されています。ホストへのデータベースのインストールは不要です。
 
 ## 得意分野で担当を選ぶ
 
@@ -164,9 +164,46 @@ docker compose exec gemini agy models
 
 ## 3. GitHub と Slack の接続
 
+### アプリごとに非公開リポジトリを作成する
+
+Slack で本人が Codex に次のように依頼します。1投稿ずつ送り、承認後にコミットのリンクが届いてから次に進んでください。
+
+~~~text
+@Codex !app todo-list ブラウザで動くタスク管理アプリを作成。ローカル保存と使い方を含めてください。
+@Codex !app todo-list 完了したタスクを非表示にする機能を追加してください。
+@Codex !app pomodoro 25分の作業タイマーを作ってください。
+~~~
+
+1. 最初の依頼でファイル一式を生成し、Slack の同じスレッドで内容とリポジトリ名を提示します。プレビューはチャンネルの参加者に見えます。秘密情報や危険なコードがないか確認してください。自動検査は一部の機密ファイル名と既知のトークン形式だけが対象です。
+2. 本人が10分以内に承認すると、GitHub API で yukicreatearticle2026-cmd 配下に同名の非公開リポジトリを自動初期化し、main に全ファイルを1コミットで保存します。取消・期限切れなら GitHub に送信しません。
+3. 同じ名前を指定すると SQLite にある前回保存済みのコードを使って改修し、再承認後に同じリポジトリを更新します。別名なら別のリポジトリです。名前は小文字英数字で始まる半角小文字英数字・ハイフン・下線の80文字以内です。AI_action とアカウント名は使えません。
+4. このツールが作った記録のない同名リポジトリ、ID変更、公開化、外部コミット、既存ファイルの削除は拒否します。強制プッシュはしません。通信失敗時は空の初期化済みリポジトリや反映済みコミットが残ることがあります。自動再送はしません。GitHub の履歴を確認してください。SQLite のボリュームを削除したり、Slack の接続先を変えると対応関係を引き継げません。
+
+**専用トークンの設定**
+
+- GitHub の [新規リポジトリの設定](https://github.com/settings/repositories) で既定ブランチが main であることを確認します。
+- [Fine-grained personal access tokens](https://github.com/settings/personal-access-tokens) で有効期限の短い専用トークンを作成。Resource owner は yukicreatearticle2026-cmd。将来作成するリポジトリも対象にするため All repositories を選び、Repository permissions の Administration と Contents を Read and write、Metadata を Read-only にします。既存の全リポジトリにも管理権限が及ぶ強いトークンです。許容できない場合は未設定のままにしてください。
+- Ubuntu の slack.env に GITHUB_APP_TOKEN= の行を追加し、値をローカルで入力します。既存の GITHUB_TOKEN は公開用のまま分離します。チャットへの貼り付けや Git への登録は禁止です。通常の AI 相談にはどちらのトークンも不要です。
+
+~~~bash
+cd ~/bots/AI_action
+git pull --ff-only origin main
+chmod 600 slack.env
+nano slack.env
+docker compose --profile slack build bridge
+docker compose --profile slack up -d --no-deps --force-recreate bridge
+docker compose --profile slack logs --tail 20 bridge
+~~~
+
+対象は小規模なテキスト形式のアプリです。初回は依頼文に仕様を含めてください。通常の会話履歴やホストの作業ディレクトリを一括転送しません。全体で JSON 約14,000文字を目安に30ファイル・48,000バイトまで、README.md とソースが必要です。生成コードは自動実行もデプロイもしません。隠しファイルや GitHub Actions は対象外です。!save と !app は併用できません。
+
+### 回答を公開する場合のみ（!save）
+
 Slack の回答を GitHub に保存する場合は、GitHub の [Fine-grained personal access tokens](https://github.com/settings/personal-access-tokens) から有効期限付きのトークンを作成してください。対象は所有者 yukicreatearticle2026-cmd の AI_action のみを選び、Repository permissions の Contents を Read and write にします。Metadata は Read-only のままにします。main に直接追加できる権限が必要です。ブランチ保護により拒否された場合は公開を中止します。
 
 下記で作成する `slack.env` の `GITHUB_TOKEN=` の右側に設定します。空欄でも通常の Slack への返信は使えます。トークンは bridge コンテナにだけ渡します。Ubuntu での運用には個別設定が必要です。設定変更後は `bash team slack` を再実行してください。
+
+### Slack App の設定
 
 1. https://api.slack.com/apps で Create New App → From a manifest を選択。apps/ 内のJSONを1ファイルずつ使い、独立した3個のアプリを作ります。Slack公式の既存AIアプリとは別物です。
 2. 各アプリに connections:write 付きの App-Level Token（xapp）を発行します。ワークスペースへインストールし、OAuth & Permissions から Bot User OAuth Token（xoxb）を取得します。Botの権限は app_mentions:read と chat:write です。Codexだけボタン操作も受信します。
@@ -208,6 +245,7 @@ bridge の専用 Docker ボリューム `db` に SQLite ファイルを置きま
 | agent_skills | 担当選定の参考 | AI別の分類、説明、登録元 |
 | agent_runs | 作業実績 | 分類、選定理由、モデル、実行結果、エラーコード、任意の品質評価 |
 | skill_requests | Slack の設定変更承認 | 申請内容、期限、状態、承認者、日時 |
+| app_repos / app_requests | 非公開アプリの保存と承認 | リポジトリID、コミット、生成コード、承認状態、期限、URL |
 | publications | 承認待ち、判断の記録、二重投稿防止 | 公開候補の本文、期限、判断者と日時、状態、公開先URL |
 
 - 再起動後も、完了したスレッド内の直近4件・最大5500文字を full の次の依頼に使用します。DBにはそれより古い依頼も残ります。委任時の指示と各担当の回答は exchanges に保存します。チャンネル全体の履歴は取得しません。

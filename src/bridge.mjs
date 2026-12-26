@@ -1,3 +1,4 @@
+import {appCommand,appPrompt,parseFiles,owner,AppError} from './apps.mjs';
 import {slackBlocks} from './slack-text.mjs';
 import {repo,artifactPath,publish,findPublication} from './github.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -30,7 +31,13 @@ function post(who,thread,text,extra=[],recipient=null){
 }
 async function deliver(who,thread,text,extra,recipient) {
   const pages=[];
-  if(recipient!==null)pages.push(...slackBlocks(text));
+  if(recipient==='source'){
+    const chars=Array.from(text);
+    for(let i=0;i<chars.length;i+=2400){
+      pages.push({type:'rich_text',elements:[{type:'rich_text_preformatted',
+        elements:[{type:'text',text:chars.slice(i,i+2400).join('')}]}]});
+    }
+  }else if(recipient!==null)pages.push(...slackBlocks(text));
   else{
     const chars=Array.from(text);
     for(let i=0;i<chars.length;i+=2500)pages.push({type:'section',text:plain(chars.slice(i,i+2500).join(''))});
@@ -38,7 +45,7 @@ async function deliver(who,thread,text,extra,recipient) {
   let posted;
   for(const [i,page] of pages.entries()) {
     if(i)await delay(1100);
-    const mention=!i&&recipient?'<@'+recipient+'>':'';
+    const mention=!i&&recipient&&recipient!=='source'?'<@'+recipient+'>':'';
     const prefix=mention?[{type:'section',text:{type:'mrkdwn',text:mention,verbatim:true}}]:[];
     bots[who].lastPost=Date.now();
     posted=await api(bots[who].token,'chat.postMessage',{
@@ -90,6 +97,10 @@ async function run(job){
       store.managed(job);
       return;
     }
+    const app=/(^|\s)!app(\s|$)/.test(question)?appCommand(question):null;
+    if(app&&who!=='codex')throw new AppError('アプリの作成は @Codex に依頼してください。');
+    if(app&&!env.GITHUB_APP_TOKEN)throw new AppError('slack.env に GITHUB_APP_TOKEN を設定して bridge を再作成してください。');
+    const previous=app&&store.apps.get(app.name);
     const status=progress(who,thread);
     const dialog=who==='codex'?store.dialog(job,async(from,to,body)=>{
       const id=bots[to].id;
@@ -98,10 +109,23 @@ async function run(job){
       if(!ts)throw Error('Slack missing timestamp');
       return ts;
     }):null;
-    const context=()=>'スレッドの過去のやりとり\n'+store.history(thread)+'\n今回の依頼\n'+question+getInput(question);
+    const context=()=>app?appPrompt(app.request,previous?.files):'スレッドの過去のやりとり\n'+store.history(thread)+'\n今回の依頼\n'+question+getInput(question);
     const answer=await collaborate(who,question,ask,status.report,{skills:store.skills,jobId:job.id,context,dialog})
       .finally(status.flush);
     await delay(1100);
+    if(app){
+      const files=parseFiles(answer);
+      const full=owner+'/'+app.name;
+      const action=previous?.repo_id?'更新':'新規作成';
+      await say('非公開アプリ '+full+' の'+action+'案です。コードは未実行です。以下の全ファイルを確認してください。');
+      for(const file of files)await post('codex',thread,file.path+'\n'+file.content,[],'source');
+      const token=store.apps.offer(thread,app.name,previous?.head??null,files);
+      const button=(action_id,label)=>({type:'button',action_id,text:plain(label),value:token});
+      await post('codex',thread,'非公開 '+full+' の main に '+files.length+' ファイルを保存しますか？（10分間有効）\n'+files.map(f=>f.path).join('\n'),
+        [{type:'actions',elements:[button('app_push',action+'を承認'),button('app_cancel','取消')]}]);
+      dialog.finish('アプリ案 '+full+' を提示しました。');
+      return;
+    }
     if(dialog){
       await post(who,thread,answer,[],env.OWNER_ID);
       dialog.finish(answer);
@@ -122,12 +146,23 @@ async function run(job){
     }
   }catch(e){
     store.fail(job);
-    if(e instanceof InputError){await say(e.message).catch(()=>{});return}
+    if(e instanceof AppError||e instanceof InputError){await say(e.message).catch(()=>{});return}
     console.error(who,'job failed',e.message.startsWith('Slack ')?e.message:'worker/input');
     await say('処理を完了できませんでした。入力ファイル、ログイン状態、モデル設定、利用上限、Slack権限をご確認ください。').catch(()=>{});
   }
 }
 async function decide(row) {
+  if(row.decision==='app_cancel')return post('codex',row.thread,'アプリの保存を取り消しました。');
+  if(row.decision==='app_push'){
+    let text;
+    try{
+      const url=await store.apps.push(row.token,env.GITHUB_APP_TOKEN);
+      text='非公開リポジトリに保存しました。\n'+url;
+    }catch(e){
+      text=(e instanceof AppError?e.message:'通信エラー。')+' 保存結果を確認できません。自動再送は行いません。\nhttps://github.com/'+owner+'/'+row.name;
+    }
+    return post('codex',row.thread,text);
+  }
   if(row.decision==='settings')return post('codex',row.thread,row.message);
   let text=row.decision==='expired'?'この承認は期限切れまたは処理済みのため無効です。':'公開を取り消しました。';
   if(row.decision==='publish'){

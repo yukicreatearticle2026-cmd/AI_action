@@ -1,3 +1,4 @@
+import {Apps} from './apps.mjs';
 import {Skills} from './skills.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
@@ -32,6 +33,10 @@ export class Store {
         decided INTEGER, actor TEXT, url TEXT, job_id TEXT REFERENCES jobs(id));
       CREATE INDEX IF NOT EXISTS by_state ON publications(status,expiry);
     `);
+    this.apps=new Apps(this.db,clock);
+    if(recover){
+      this.db.exec("UPDATE app_repos SET lock=NULL; UPDATE app_requests SET status='unconfirmed' WHERE status IN ('approved','sending')");
+    }
     this.skills=new Skills(this.db,clock);
     if(recover)this.db.exec("UPDATE jobs SET status='interrupted' WHERE status='running'");
     this.expire();
@@ -104,6 +109,9 @@ export class Store {
   consume(p){
     const action=p.actions?.[0],thread=p.message?.thread_ts||p.container?.thread_ts;
     if(p.type!=='block_actions'||!thread||!this.allowed(p.team?.id,p.user?.id,p.channel?.id)||!action?.value)return;
+    if(['app_push','app_cancel'].includes(action.action_id)){
+      return this.apps.decide(thread,action.value,action.action_id==='app_push');
+    }
     if(['skill_accept','skill_cancel'].includes(action.action_id)){
       return {thread,decision:'settings',message:this.skills.decide(thread,action.value,p.user.id,action.action_id==='skill_accept')};
     }
