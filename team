@@ -1,0 +1,34 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+dc(){ docker compose --profile slack "$@"; }
+case "${1:-help}" in
+  build) dc config -q; dc build; dc up -d codex claude gemini ;;
+  login)
+    case "${2:-}" in
+      codex) dc exec codex codex login --device-auth ;;
+      claude) dc exec claude claude auth login ;;
+      gemini) dc exec gemini agy login --no-browser; dc exec gemini agy models ;;
+      *) echo 'bash team login codex|claude|gemini'; exit 1 ;;
+    esac ;;
+  model)
+    [[ ${2:-} =~ ^gemini-[a-zA-Z0-9._-]+$ ]] || { echo 'agy models に表示された Gemini のモデルIDを設定してください'; exit 1; }
+    if grep -qs '^GEMINI_MODEL=' .env; then
+      sed -i "s/^GEMINI_MODEL=.*/GEMINI_MODEL=$2/" .env
+    else printf '\nGEMINI_MODEL=%s\n' "$2" >> .env; fi
+    dc up -d gemini ;;
+  status)
+    dc ps
+    dc exec -T codex codex login status || echo 'Codex 要確認'
+    dc exec -T claude claude auth status || echo 'Claude 要確認'
+    dc exec -T gemini agy login --status || echo 'Google 要確認' ;;
+  check)
+    for a in codex claude gemini; do
+      echo "$a"; dc exec -T "$a" node /app/worker.mjs check || echo '認証・利用枠・モデルを要確認'
+    done ;;
+  ask) shift; dc run --rm --no-deps -T bridge node /app/bridge.mjs local "$@" ;;
+  slack) test -s slack.env || { echo 'slack.env を設定してください'; exit 1; }; dc up -d; dc logs --tail=15 bridge ;;
+  activity) dc exec -T bridge node /app/activity.mjs ;;
+  stop) dc stop ;;
+  *) echo 'bash team build | login <AI> | model <ID> | status | check | ask <AI> <質問> | slack | activity | stop' ;;
+esac

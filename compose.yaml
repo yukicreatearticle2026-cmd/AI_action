@@ -1,0 +1,62 @@
+name: local-ai-team
+x-common: &common
+  init: true
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777,size=512m
+    - /work:uid=1000,gid=1000,mode=0700,size=128m
+  pids_limit: 384
+  mem_limit: 4g
+services:
+  codex:
+    <<: *common
+    build: {context: ., target: codex}
+    environment: {AGENT: codex}
+    volumes: ["codex_home:/home/node", "codex_bus:/state"]
+    networks: [openai]
+  claude:
+    <<: *common
+    build: {context: ., target: claude}
+    environment: {AGENT: claude}
+    volumes: ["claude_home:/home/node", "claude_bus:/state"]
+    networks: [anthropic]
+  gemini:
+    <<: *common
+    build: {context: ., target: gemini}
+    environment:
+      AGENT: gemini
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+    volumes: ["gemini_home:/home/node", "gemini_bus:/state"]
+    networks: [google]
+  bridge:
+    <<: *common
+    profiles: [slack]
+    build: {context: ., target: bridge}
+    depends_on: [codex, claude, gemini]
+    mem_limit: 768m
+    env_file:
+      - path: ./slack.env
+        required: false
+    volumes:
+      - db:/state
+      - codex_bus:/bus/codex:ro
+      - claude_bus:/bus/claude:ro
+      - gemini_bus:/bus/gemini:ro
+      - ./input:/input:ro
+    networks: [slack]
+networks:
+  openai: {}
+  anthropic: {}
+  google: {}
+  slack: {}
+volumes:
+  codex_home: {}
+  claude_home: {}
+  gemini_home: {}
+  codex_bus: {}
+  claude_bus: {}
+  gemini_bus: {}
+  db: {}

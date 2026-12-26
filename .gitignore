@@ -1,0 +1,14 @@
+.env
+.env.*
+*.env
+*.env.*
+!slack.env.example
+input/*
+!input/sample.txt
+exports/
+.flow-*/
+*.db*
+*.sqlite*
+*.log
+*.pem
+*.key

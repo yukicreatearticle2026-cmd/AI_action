@@ -1,0 +1,133 @@
+import {repo,artifactPath,publish,findPublication} from './github.mjs';
+import {setTimeout as delay} from 'node:timers/promises';
+import {Store,getInput,stateFile} from './store.mjs';
+import {names,ask,collaborate} from './team.mjs';
+process.umask(0o077);
+const env=process.env;
+if(process.argv[2]==='local'){
+  const [, , ,who,...words]=process.argv;
+  if(!names.includes(who)||!words.length)throw Error('local codex|claude|gemini "質問"');
+  const q=words.join(' ');
+  console.log(await collaborate(who,q+getInput(q),ask,console.error));
+  process.exit(0);
+}
+const store=new Store(env,Date.now,stateFile(env));
+setInterval(()=>store.expire(),60000).unref();
+const bots={};
+async function api(token,method,body={}) {
+  const res=await fetch('https://slack.com/api/'+method,{method:'POST',
+    headers:{Authorization:'Bearer '+token,'Content-Type':'application/json; charset=utf-8'},
+    body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
+  const r=await res.json();
+  if(!r.ok)throw Error('Slack '+method+' '+r.error);
+  return r;
+}
+const plain=text=>({type:'plain_text',text,emoji:false});
+async function post(who,thread,text,extra=[]) {
+  const chars=Array.from(text);
+  for(let i=0;i<chars.length;i+=2500) {
+    if(i)await delay(1100);
+    const part=chars.slice(i,i+2500).join('');
+    await api(bots[who].token,'chat.postMessage',{
+      channel:env.CHANNEL_ID,thread_ts:thread,text:'AI チームからの返信',unfurl_links:false,unfurl_media:false,
+      blocks:[{type:'section',text:plain(part)},...(i+2500>=chars.length?extra:[])]
+    });
+  }
+}
+async function run(job){
+  const {who,question,thread}=job;
+  const say=(s)=>post(who,thread,s);
+  try{
+    const source=getInput(question);
+    await say('作業を開始します。');
+    const prompt='スレッドの過去のやりとり\n'+store.history(thread)+'\n今回の依頼\n'+question+source;
+    const answer=await collaborate(who,prompt,ask,say);
+    await delay(1100);
+    await say(answer);
+    store.finish(job,answer);
+    if(/(^|\s)!save(\s|$)/.test(question)){
+      if(!env.GITHUB_TOKEN){
+        await say('GitHubへの公開は未設定です。slack.env の GITHUB_TOKEN を設定し、bridge を再作成してください。');
+        return;
+      }
+      const token=store.offer(thread,answer,job.id);
+      const button=(action_id,label)=>({type:'button',action_id,text:plain(label),value:token});
+      await delay(1100);
+      await post('codex',thread,'公開リポジトリ '+repo+' の main に '+who+' の回答全文を追加します。\n'+artifactPath(token)+'\n回答の冒頭「'+answer.slice(0,80)+'」\n機密情報や個人情報がないことを確認してください。承認は10分間有効です。',
+        [{type:'actions',elements:[button('publish','GitHubで公開する'),button('reject','拒否')]}]);
+    }
+  }catch(e){
+    store.fail(job);
+    console.error(who,'job failed',e.message.startsWith('Slack ')?e.message:'worker/input');
+    await say('処理を完了できませんでした。入力ファイル、ログイン状態、モデル設定、利用上限、Slack権限をご確認ください。').catch(()=>{});
+  }
+}
+async function decide(row) {
+  let text=row.decision==='expired'?'この承認は期限切れまたは処理済みのため無効です。':'公開を取り消しました。';
+  if(row.decision==='publish'){
+    try{
+      const url=await publish(row,env.GITHUB_TOKEN);
+      store.record(row.token,url);
+      text='GitHubに公開しました。\n'+url;
+    }catch{
+      store.record(row.token,null);
+      text='公開を確認できません。再依頼の前に '+repo+' の '+artifactPath(row.token)+' の有無、トークンの権限とブランチ保護を確認してください。';
+    }
+  }
+  await post('codex',row.thread,text);
+}
+async function reconcile(rows){
+  if(!env.GITHUB_TOKEN)return;
+  for(const row of rows){
+    const url=await findPublication(row,env.GITHUB_TOKEN).catch(()=>undefined);
+    store.record(row.token,url);
+    if(url || row.status==='publishing'){
+      const text=url?'公開済みの内容を確認しました。\n'+url:
+        '前回の公開結果は未確認です。再送していません。GitHubで '+artifactPath(row.token)+' を確認してください。';
+      await post('codex',row.thread,text).catch(()=>console.error('recovery notice failed'));
+    }
+  }
+}
+async function connect(who){
+  const b=bots[who];
+  while(true){
+    try{
+      const auth=await api(b.token,'auth.test');
+      if(auth.team_id!==env.TEAM_ID)throw Error('workspace');
+      const {url}=await api(b.app,'apps.connections.open');
+      await new Promise(resolve=>{
+        const ws=new WebSocket(url);
+        let timer=setTimeout(()=>{ws.close();resolve()},20000);
+        ws.onclose=()=>{clearTimeout(timer);resolve()};
+        ws.onerror=()=>ws.close();
+        ws.onmessage=({data})=>{
+          try{
+            const m=JSON.parse(data);
+            if(m.type==='hello'){clearTimeout(timer);console.log(who,'connected');return}
+            if(m.type==='disconnect'){ws.close();return}
+            if(!m.envelope_id)return;
+            let decision;
+            if(m.type==='events_api')store.accept(who,auth.user_id,m.payload);
+            if(who==='codex' && m.type==='interactive')decision=store.consume(m.payload);
+            ws.send(JSON.stringify({envelope_id:m.envelope_id}));
+            if(decision)decide(decision).catch(()=>console.error('approval notification failed'));
+          }catch{console.error(who,'event error')}
+        };
+      });
+    }catch{console.error(who,'Slack connection failed. Check tokens and team ID.')}
+    await delay(5000);
+  }
+}
+for(const name of names){
+  const k=name.toUpperCase();
+  const token=env[k+'_BOT_TOKEN'],app=env[k+'_APP_TOKEN'];
+  if(!token?.startsWith('xoxb-')||!app?.startsWith('xapp-'))throw Error('slack.env '+name);
+  bots[name]={token,app};
+}
+void reconcile(store.unresolved()).catch(()=>console.error("recovery failed"));
+for(const name of names)void connect(name);
+while(true){
+  const job=store.next();
+  if(job)await run(job);
+  await delay(1100);
+}
