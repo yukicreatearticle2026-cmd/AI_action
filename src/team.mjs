@@ -1,3 +1,4 @@
+import {causes,safeCode} from './diagnostics.mjs';
 import {taskKey} from './skills.mjs';
 import http from 'node:http';
 export const names=['codex','claude','gemini'];
@@ -9,7 +10,12 @@ export function ask(agent,prompt,onModel) {
       let s='';
       res.setEncoding('utf8');
       res.on('data',c=>s+=c);
-      res.on('end',()=>res.statusCode===200?resolve(s):reject(Error(agent+' '+s)));
+      res.on('error',()=>reject(Error(agent+' OFFLINE')));
+      res.on('end',()=>{
+        if(res.statusCode===200)return resolve(s);
+        const code=res.statusCode===409?'BUSY':safeCode(s);
+        reject(Error(agent+' '+code));
+      });
     });
     r.on('error',e=>reject(Error(agent+(e.name==='AbortError'?' TIMEOUT':' OFFLINE'))));
     r.end(prompt);
@@ -43,24 +49,33 @@ function planFrom(text){
 export async function collaborate(who,question,call,report,{skills,jobId=null,context=()=>question}){
   const profiles=skills.profiles();
   if(!names.includes(who)||!profiles[who]?.enabled)throw new InputError('このAIは現在停止中です。');
-  async function invoke(agent,prompt,type,reason){
-    let model='unknown',outcome='success';
+  // Report only phase changes. A failed display must never cancel an AI call.
+  async function show(line){
+    try{await report?.(line)}catch{console.error('progress unavailable')}
+  }
+  async function invoke(agent,prompt,type,reason,phase){
+    const label=agent+' '+phase;
+    await show(label+'…');
+    let model='unknown',outcome='success',code=null;
     try{
       return await call(agent,prompt,id=>{model=id});
     }catch(e){
-      outcome=/ QUOTA$/.test(e.message)?'quota':/ TIMEOUT$/.test(e.message)?'timeout':'error';
-      throw e;
+      const message=String(e?.message||'');
+      code=safeCode(message.startsWith(agent+' ')?message.slice(agent.length+1):message);
+      outcome=code==='QUOTA'?'quota':code==='TIMEOUT'?'timeout':'error';
+      throw Error(agent+' '+code);
     }finally{
-      skills.record(jobId,agent,type,reason,outcome,model);
+      skills.record(jobId,agent,type,reason,outcome,model,code);
+      await show(label+(code?' → 失敗（'+code+'・'+causes[code]+'）':' → 完了'));
     }
   }
   if(who!=='codex'){
     const task=profiles[who].input_mode==='brief'?brief(question):context();
-    return invoke(who,policy+task,'direct','本人の直接指定');
+    return invoke(who,policy+task,'direct','本人の直接指定','回答作成');
   }
   const task=context();
   const available=Object.fromEntries(Object.entries(profiles).filter(([,p])=>p.enabled));
-  const first=await invoke('codex',policy+planning+'登録情報\n'+JSON.stringify(available)+'\n依頼\n'+task,'planning','単独対応または分担の判断');
+  const first=await invoke('codex',policy+planning+'登録情報\n'+JSON.stringify(available)+'\n依頼\n'+task,'planning','単独対応または分担の判断','依頼の分析・担当決定');
   const assignments=planFrom(first);
   if(!assignments)return first;
 
@@ -86,16 +101,16 @@ export async function collaborate(who,question,call,report,{skills,jobId=null,co
     skipped.delete(a);
   }
   if(prompts.size){
-    await report('Codex が担当を選びました。\n'+[...prompts].map(([a,p])=>a+'（'+p.type+'） '+p.reason).join('\n'));
+    await show('Codex が担当を選びました。\n'+[...prompts].map(([a,p])=>a+'（'+p.type+'） '+p.reason).join('\n'));
   }
   const notes=await Promise.all([...prompts].map(async ([agent,p])=>{
     // Re-check after planning in case an operator stopped the agent or restricted its input.
     const current=skills.profiles()[agent];
     if(!current.enabled||current.input_mode!==available[agent].input_mode)return [agent,null];
-    try{return [agent,(await invoke(agent,policy+p.body,p.type,p.reason)).slice(0,5500)]}
+    try{return [agent,(await invoke(agent,policy+p.body,p.type,p.reason,'回答作成（'+p.type+'）')).slice(0,5500)]}
     catch{return [agent,null]}
   }));
   const failed=[...skipped,...notes.filter(([,answer])=>answer===null).map(([a])=>a)];
-  const result=await invoke('codex',policy+'担当者の回答を検証、統合し、追加委任なしで最終回答を作る。回答がない場合は自身で補い、未確認事項を明示する。\n'+task+'\n担当者の回答\n'+JSON.stringify(notes),'synthesis','担当結果の検証と統合');
+  const result=await invoke('codex',policy+'担当者の回答を検証、統合し、追加委任なしで最終回答を作る。回答がない場合は自身で補い、未確認事項を明示する。\n'+task+'\n担当者の回答\n'+JSON.stringify(notes),'synthesis','担当結果の検証と統合','回答の統合');
   return (failed.length?'回答を取得できませんでした（'+failed.join('、')+'）。\n':'')+result;
 }

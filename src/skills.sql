@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   task_type TEXT NOT NULL,
   reason TEXT NOT NULL,
   outcome TEXT NOT NULL CHECK (outcome IN ('success','quota','timeout','error')),
+  error_code TEXT,
   feedback TEXT CHECK (feedback IN ('accepted','revised','rejected')),
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CHECK (feedback IS NULL OR outcome='success')

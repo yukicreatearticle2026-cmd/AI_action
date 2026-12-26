@@ -130,3 +130,71 @@ test('利用上限は品質評価から除外し、モデルごとの実行と�
   assert.deepEqual(stats.map(r=>[r.model,r.quota_events,r.reviewed,r.accepted]),[['other',0,1,1],['sample',1,0,0]]);
   store.close();
 });
+
+test('旧DBの履歴・評価を保持し、エラー原因の列を一度だけ追加する',async t=>{
+  const {store,skills,open}=fixture(t);
+  skills.record(null,'claude','direct','旧履歴','success');
+  skills.admin(['rate','1','accepted']);
+  store.db.exec('ALTER TABLE agent_runs DROP COLUMN error_code');
+  store.close();
+  const upgraded=open();
+  const call=async()=>{throw Error('claude AUTH')};
+  await assert.rejects(collaborate('claude','例',call,null,{skills:upgraded.skills}),/claude AUTH/);
+  upgraded.close();
+  const next=open();
+  const rows=next.skills.admin(['runs']);
+  assert.deepEqual(rows.map(r=>[r.outcome,r.error_code,r.feedback]),[
+    ['error','AUTH',null],['success',null,'accepted']
+  ]);
+  next.close();
+});
+
+test('並列回答が揃う前から進捗を表示し、失敗した担当を記録して統合に進む',async t=>{
+  const {store,skills}=fixture(t);
+  const lines=[];
+  let release;
+  const slow=new Promise(resolve=>{release=resolve});
+  const call=async(a,p)=>{
+    if(a==='gemini')return slow;
+    if(a==='claude')throw Error('claude QUOTA');
+    if(p.includes('担当者の回答'))throw Error('codex TIMEOUT');
+    return plan(task,{...task,agent:'claude',task_type:'review'});
+  };
+  const pending=collaborate('codex','例',call,line=>lines.push(line),{skills});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(lines[0],/担当決定/);
+  assert.match(lines.join('\n'),/gemini 回答作成（comparison）…/);
+  assert.match(lines.at(-1),/claude.*QUOTA/);
+  assert.doesNotMatch(lines.join('\n'),/回答の統合/);
+  release('非公開の担当回答');
+  await assert.rejects(pending,/codex TIMEOUT/);
+  assert.match(lines.at(-2),/回答の統合…/);
+  assert.match(lines.at(-1),/TIMEOUT/);
+  assert.doesNotMatch(lines.join('\n'),/非公開の担当回答/);
+  assert.deepEqual(skills.admin(['runs']).map(r=>[r.outcome,r.error_code]),[
+    ['timeout','TIMEOUT'],['success',null],['quota','QUOTA'],['success',null]
+  ]);
+  store.close();
+});
+
+test('想定外のエラー本文を履歴、画面、例外に流さない',async t=>{
+  const {store,skills}=fixture(t);
+  const lines=[];
+  const call=async()=>{throw Error('gemini AUTH private-marker')};
+  await assert.rejects(collaborate('gemini','例',call,s=>lines.push(s),{skills}),{message:'gemini UNKNOWN'});
+  assert.equal(skills.admin(['runs'])[0].error_code,'UNKNOWN');
+  assert.doesNotMatch(JSON.stringify([lines,skills.admin(['runs'])]),/private-marker/);
+  store.close();
+});
+
+test('診断コードの分類とホワイトリスト',async()=>{
+  const {classify,safeCode}=await import('../src/diagnostics.mjs');
+  assert.equal(classify('rate_limit_error'),'QUOTA');
+  assert.equal(classify('invalid_grant'),'AUTH');
+  assert.equal(classify('ENOTFOUND'),'NETWORK');
+  assert.equal(classify('model_not_found'),'MODEL');
+  assert.equal(classify('other'),null);
+  assert.equal(safeCode('constructor'),'UNKNOWN');
+  assert.equal(safeCode('AUTH extra'),'UNKNOWN');
+  assert.equal(safeCode('BUSY'),'BUSY');
+});

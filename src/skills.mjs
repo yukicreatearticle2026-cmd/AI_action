@@ -1,3 +1,4 @@
+import {safeCode} from './diagnostics.mjs';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 
@@ -14,6 +15,10 @@ export class Skills {
     db.exec(schema);
     // Seed only new profiles. A removed or edited skill must not reappear at startup.
     this.transaction(()=>{
+      // Serialize the old-volume migration with seeding and concurrent CLI starts.
+      if(!db.prepare('PRAGMA table_info(agent_runs)').all().some(c=>c.name==='error_code')){
+        db.exec('ALTER TABLE agent_runs ADD COLUMN error_code TEXT');
+      }
       const add=db.prepare('INSERT INTO agent_profiles(agent,enabled,input_mode,preference) VALUES(?,?,?,?) ON CONFLICT(agent) DO NOTHING');
       const skill=db.prepare("INSERT INTO agent_skills(agent,task_type,strength,source) VALUES(?,?,?,'hypothesis')");
       for(const p of defaults){
@@ -79,15 +84,15 @@ export class Skills {
       return approve?row.command+'\n'+this.change(row.command):'得意分野の変更を取り消しました。';
     });
   }
-  record(jobId,agent,type,reason,outcome,model='unknown'){
-    this.db.prepare('INSERT INTO agent_runs(job_id,agent,model,task_type,reason,outcome) VALUES(?,?,?,?,?,?)')
-      .run(jobId,agent,model,type,reason.slice(0,200),outcome);
+  record(jobId,agent,type,reason,outcome,model='unknown',errorCode=null){
+    this.db.prepare('INSERT INTO agent_runs(job_id,agent,model,task_type,reason,outcome,error_code) VALUES(?,?,?,?,?,?,?)')
+      .run(jobId,agent,model,type,reason.slice(0,200),outcome,outcome==='success'?null:safeCode(errorCode));
   }
   admin(args){
     const [op='list',name,value,...rest]=args;
     if(op==='list')return this.list();
     if(op==='set'||op==='remove')return this.change(args.join(' '));
-    if(op==='runs')return this.db.prepare('SELECT run_id,job_id,agent,model,task_type,reason,outcome,feedback FROM agent_runs ORDER BY run_id DESC LIMIT 20').all();
+    if(op==='runs')return this.db.prepare('SELECT run_id,job_id,agent,model,task_type,outcome,error_code,reason,feedback FROM agent_runs ORDER BY run_id DESC LIMIT 20').all();
     if(op==='stats')return this.db.prepare('SELECT * FROM agent_results ORDER BY agent,task_type,model').all();
     if(op==='rate' && /^\d+$/.test(name) && ['accepted','revised','rejected'].includes(value)&&!rest.length){
       if(!this.db.prepare("UPDATE agent_runs SET feedback=? WHERE run_id=? AND outcome='success'").run(value,name).changes)throw Error('評価できる実行結果がありません。');

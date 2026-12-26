@@ -18,14 +18,40 @@ async function api(token,method,body={}) {
 const plain=text=>({type:'plain_text',text,emoji:false});
 async function post(who,thread,text,extra=[]) {
   const chars=Array.from(text);
+  let posted;
   for(let i=0;i<chars.length;i+=2500) {
     if(i)await delay(1100);
     const part=chars.slice(i,i+2500).join('');
-    await api(bots[who].token,'chat.postMessage',{
+    posted=await api(bots[who].token,'chat.postMessage',{
       channel:env.CHANNEL_ID,thread_ts:thread,text:'AI チームからの返信',unfurl_links:false,unfurl_media:false,
       blocks:[{type:'section',text:plain(part)},...(i+2500>=chars.length?extra:[])]
     });
   }
+  return posted?.ts;
+}
+
+// Replace one thread reply, coalescing simultaneous worker events. The calls
+// themselves never wait on Slack or race one another to update the same ts.
+function progress(who,thread){
+  let ts,dirty=false,queue=Promise.resolve(),nextUpdate=0;
+  const lines=[];
+  function report(line){
+    lines.push(line);
+    if(dirty)return;
+    dirty=true;
+    queue=queue.then(async()=>{
+      if(Date.now()<nextUpdate)await delay(nextUpdate-Date.now());
+      dirty=false;
+      const text=lines.join('\n');
+      nextUpdate=Date.now()+1100;
+      if(!ts)ts=await post(who,thread,text);
+      else await api(bots[who].token,'chat.update',{
+        channel:env.CHANNEL_ID,ts,text:'AI チームの進捗',
+        blocks:[{type:'section',text:plain(text)}]
+      });
+    }).catch(()=>console.error(who,'Slack progress update failed'));
+  }
+  return {report,flush:()=>queue};
 }
 async function run(job){
   const {who,question,thread}=job;
@@ -45,9 +71,10 @@ async function run(job){
       store.managed(job);
       return;
     }
-    await say('作業を開始します。');
+    const status=progress(who,thread);
     const context=()=>'スレッドの過去のやりとり\n'+store.history(thread)+'\n今回の依頼\n'+question+getInput(question);
-    const answer=await collaborate(who,question,ask,say,{skills:store.skills,jobId:job.id,context});
+    const answer=await collaborate(who,question,ask,status.report,{skills:store.skills,jobId:job.id,context})
+      .finally(status.flush);
     await delay(1100);
     await say(answer);
     store.finish(job,answer);

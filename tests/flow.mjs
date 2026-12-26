@@ -14,7 +14,7 @@ process.on('exit',()=>{
  fs.rmSync(dir,{recursive:true,force:true});
 });
 for(const file of ['profiles.json','skills.sql'])fs.copyFileSync('src/'+file,dir+'/'+file);
-for(const file of ['skills','github','store','team','bridge','worker']){
+for(const file of ['diagnostics','skills','github','store','team','bridge','worker']){
  let s=fs.readFileSync('src/'+file+'.mjs','utf8')
   .replaceAll('/bus/',root+'/bus/').replaceAll("'/state/'",JSON.stringify(root+'/'))
  .replaceAll("'/state/worker.sock'","process.env.SOCKET");
@@ -30,12 +30,16 @@ for(const agent of roles){
  fs.mkdirSync(root+'/bus/'+agent,{recursive:true});
  const mock=agent==='codex'?'const q=fs.readFileSync(0,"utf8");if(!q.includes("担当者の回答")&&!q.includes("表の作成を担当"))process.exit(3);console.log(q.includes("担当者の回答")&&q.includes("A1")&&q.includes("A2")?"統合OK":JSON.stringify({assignments:[{agent:"claude",task_type:"review",reason:"仕様確認",instruction:"review"},{agent:"gemini",task_type:"summary",reason:"要点整理",instruction:"check"}]}))':
  agent==='claude'?'console.log(JSON.stringify({result:"A1"}))':'const p=process.argv.at(-1);if(p.includes("!save")||p.includes("スレッド")||!p.includes("check"))process.exit(2);console.log(JSON.stringify({status:"SUCCESS",response:"A2"}))';
- fs.writeFileSync(root+'/'+binary,'#!/usr/bin/env node\nconst fs=require("node:fs");'+mock,{mode:0o700});
+ fs.writeFileSync(root+'/'+binary,'#!/usr/bin/env node\nconst fs=require("node:fs");if(process.argv.includes("-p") && process.argv.at(-1)==="test-error"){console.error("authentication_error private-marker");process.exit(1)}'+mock,{mode:0o700});
  const child=spawn(process.execPath,[dir+'/worker.mjs'],{env:{...process.env,AGENT:agent,PATH:root+':'+process.env.PATH,HOME:root,GEMINI_MODEL:'gemini-test',SOCKET:root+'/bus/'+agent+'/worker.sock'},stdio:['ignore','pipe','inherit']});
  children.push(child);
  await once(child.stdout,'data');
 }
-let done=false,approved=false,puts=0;
+// Exercise the actual worker error boundary before Slack starts.
+const {ask}=await import(root+'/team.mjs');
+await assert.rejects(ask('gemini','test-error'),{message:'gemini AUTH'});
+let done=false,approved=false,puts=0,updates=0,started=false;
+let latest='';
 globalThis.fetch=async(url,options)=>{
  if(url.startsWith('https://api.github.com/')){
    assert.ok(approved);
@@ -48,11 +52,30 @@ globalThis.fetch=async(url,options)=>{
  }
  const body=JSON.parse(options.body);
  const role=options.headers.Authorization.split('-').at(-1);
+ if(url.endsWith('chat.update')){
+   assert.ok(started);
+   assert.equal(body.ts,'progress-ts');
+   assert.equal(body.channel,'C1');
+   latest=body.blocks[0].text.text;
+   updates++;
+   return {json:async()=>({ok:true})};
+ }
  if(url.endsWith('chat.postMessage')){
    assert.equal(body.thread_ts,'123');
    const msg=body.blocks[0].text.text;
    console.log(msg);
-   if(msg==='統合OK')done=true;
+   if(msg.startsWith('codex 依頼の分析')){
+     assert.ok(!started);started=true;
+     return {json:async()=>({ok:true,ts:'progress-ts'})};
+   }
+   if(msg==='統合OK'){
+     assert.ok(updates>0);
+     assert.match(latest,/claude 回答作成（review） → 完了/);
+     assert.match(latest,/gemini 回答作成（summary） → 完了/);
+     assert.match(latest,/codex 回答の統合 → 完了/);
+     assert.doesNotMatch(latest,/A1|A2/);
+     done=true;
+   }
    if(body.blocks[1]){
      const action=body.blocks[1].elements[0];
      if(action.action_id==='skill_accept'){

@@ -1,3 +1,4 @@
+import {classify,safeCode} from './diagnostics.mjs';
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -26,32 +27,42 @@ function run(prompt,onModel=()=>{}) {
   return new Promise((resolve,reject)=>{
     const child=spawn(bin,args,{detached:true,stdio:['pipe','pipe','pipe']});
     const stop=()=>{try {process.kill(-child.pid,'SIGKILL')}catch{}};
-    let timeout=false,quota=false;
-    const timer=setTimeout(()=>{timeout=true;stop()},240000);
-    let out='';
-    child.stdout.setEncoding('utf8').on('data',s=>{out+=s; if(out.length>500000) stop()});
-    // Do not forward CLI diagnostics, which can contain private data.
-    const isLimit=s=>/\b(?:rate_limit_error|quota_exceeded|usage_limit_reached|resource_exhausted)\b/i.test(s);
-    child.stderr.on('data',chunk=>{if(isLimit(chunk.toString()))quota=true});
+    let stopped,diagnostic,tail='',out='';
+    const abort=code=>{if(!stopped){stopped=code;stop()}};
+    const timer=setTimeout(()=>abort('TIMEOUT'),240000);
+    child.stdout.setEncoding('utf8').on('data',s=>{
+      if(stopped)return;
+      out+=s;
+      if(out.length>500000)abort('OUTPUT_LIMIT');
+    });
+    // Recognize errors across chunks, never persist or forward stderr.
+    child.stderr.setEncoding('utf8').on('data',chunk=>{
+      const text=tail+chunk;
+      diagnostic=classify(text) || diagnostic;
+      tail=text.slice(-80);
+    });
     child.stdin.on('error',()=>{});
     child.stdin.end(agent==='gemini'?'':prompt);
-    child.on('error',()=>reject(Error('CLI')));
+    child.on('error',()=>{clearTimeout(timer);reject(Error('START'))});
     child.on('close',code=>{
       clearTimeout(timer);
-      try {
-        if(code!==0){quota ||= isLimit(out);throw Error()}
-        let answer=out;
-        if(agent!=='codex'){
-          const r=JSON.parse(out);
-          if(r.is_error || (agent==='gemini' && r.status!=='SUCCESS')){
-            quota ||= isLimit(out);throw Error();
-          }
-          if(typeof r.model==='string' && /^[a-zA-Z0-9._-]{1,100}$/.test(r.model))onModel(r.model);
-          answer=agent==='claude'?r.result:r.response;
+      if(stopped)return reject(Error(stopped));
+      if(code!==0)return reject(Error(classify(out)||diagnostic||'CLI'));
+      if(!out.trim())return reject(Error(diagnostic||'EMPTY'));
+      let answer=out;
+      if(agent!=='codex'){
+        let r;
+        try{r=JSON.parse(out)}catch{return reject(Error(diagnostic||'FORMAT'))}
+        if(!r||typeof r!=='object')return reject(Error('FORMAT'));
+        if(r.is_error || (agent==='gemini' && r.status!=='SUCCESS')){
+          return reject(Error(classify(out)||diagnostic||'CLI'));
         }
-        if(!answer?.trim()) throw Error();
-        resolve(answer.trim().slice(0,16000));
-      } catch { reject(Error(timeout?'TIMEOUT':quota?'QUOTA':'CLI')); }
+        if(typeof r.model==='string' && /^[a-zA-Z0-9._-]{1,100}$/.test(r.model))onModel(r.model);
+        answer=agent==='claude'?r.result:r.response;
+      }
+      if(typeof answer!=='string')return reject(Error('FORMAT'));
+      if(!answer.trim())return reject(Error('EMPTY'));
+      resolve(answer.trim().slice(0,16000));
     });
   });
 }
@@ -69,7 +80,7 @@ if(process.argv[2]==='check'){
       for await(const chunk of req){s+=chunk;if(s.length>115000)throw Error('SIZE')}
       res.end(await run(s,id=>res.setHeader('x-agent-model',id)));
     }catch(e){
-      res.writeHead(502).end(['MODEL','SIZE','TIMEOUT','QUOTA'].includes(e.message)?e.message:'CLI');
+      res.writeHead(502).end(safeCode(e.message));
     }finally{busy=false}
   }).listen(path,()=>console.log(agent+' ready'));
 }
