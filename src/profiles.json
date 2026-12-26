@@ -1,0 +1,37 @@
+[
+  {
+    "agent": "codex",
+    "enabled": true,
+    "input_mode": "full",
+    "preference": "依頼を分解し、単独対応または委任を判断する。判断と最終回答はCodexが担う。",
+    "skills": {
+      "planning": "要件の整理、作業の分割、依存関係の確認",
+      "implementation": "コード案とテスト案の作成",
+      "review": "変更と仕様の整合性確認",
+      "synthesis": "複数案の比較と結論の取りまとめ"
+    }
+  },
+  {
+    "agent": "claude",
+    "enabled": true,
+    "input_mode": "full",
+    "preference": "複雑な仕様の検討や独立した確認が必要なときに優先する。",
+    "skills": {
+      "planning": "要件の抜け、例外条件の洗い出し",
+      "implementation": "実装案の比較とテストケースの作成",
+      "review": "設計やコードのレビュー、矛盾や境界条件の確認",
+      "documentation": "長い仕様書の構成、技術文書の校正"
+    }
+  },
+  {
+    "agent": "gemini",
+    "enabled": true,
+    "input_mode": "brief",
+    "preference": "短い要点を渡せる補助作業を優先。大量のコードやログの読解、重要な判断は避ける。",
+    "skills": {
+      "documentation": "箇条書きから手順書、議事録、利用者向け案内を下書き",
+      "summary": "確定事項の要約、見出しやFAQの作成",
+      "comparison": "提示された少数の項目を比較表に整理"
+    }
+  }
+]

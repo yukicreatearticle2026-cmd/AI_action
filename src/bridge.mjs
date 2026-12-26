@@ -1,16 +1,9 @@
 import {repo,artifactPath,publish,findPublication} from './github.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Store,getInput,stateFile} from './store.mjs';
-import {names,ask,collaborate} from './team.mjs';
+import {names,ask,collaborate,InputError} from './team.mjs';
 process.umask(0o077);
 const env=process.env;
-if(process.argv[2]==='local'){
-  const [, , ,who,...words]=process.argv;
-  if(!names.includes(who)||!words.length)throw Error('local codex|claude|gemini "質問"');
-  const q=words.join(' ');
-  console.log(await collaborate(who,q+getInput(q),ask,console.error));
-  process.exit(0);
-}
 const store=new Store(env,Date.now,stateFile(env));
 setInterval(()=>store.expire(),60000).unref();
 const bots={};
@@ -38,10 +31,23 @@ async function run(job){
   const {who,question,thread}=job;
   const say=(s)=>post(who,thread,s);
   try{
-    const source=getInput(question);
+    if(who==='codex' && /^!skills(?:\s|$)/.test(question)){
+      const command=question.slice('!skills'.length).trim();
+      if(!command || command==='list')await say(store.skills.list());
+      else{
+        let token;
+        try{token=store.skills.request(thread,command)}
+        catch(e){await say(e.message.startsWith('!skills')?e.message:'設定を保存できませんでした。');store.fail(job);return}
+        const button=(action_id,label)=>({type:'button',action_id,text:plain(label),value:token});
+        await post('codex',thread,'得意分野の設定を変更しますか？（10分間有効）\n'+command,
+          [{type:'actions',elements:[button('skill_accept','変更を承認'),button('skill_cancel','取消')]}]);
+      }
+      store.managed(job);
+      return;
+    }
     await say('作業を開始します。');
-    const prompt='スレッドの過去のやりとり\n'+store.history(thread)+'\n今回の依頼\n'+question+source;
-    const answer=await collaborate(who,prompt,ask,say);
+    const context=()=>'スレッドの過去のやりとり\n'+store.history(thread)+'\n今回の依頼\n'+question+getInput(question);
+    const answer=await collaborate(who,question,ask,say,{skills:store.skills,jobId:job.id,context});
     await delay(1100);
     await say(answer);
     store.finish(job,answer);
@@ -58,11 +64,13 @@ async function run(job){
     }
   }catch(e){
     store.fail(job);
+    if(e instanceof InputError){await say(e.message).catch(()=>{});return}
     console.error(who,'job failed',e.message.startsWith('Slack ')?e.message:'worker/input');
     await say('処理を完了できませんでした。入力ファイル、ログイン状態、モデル設定、利用上限、Slack権限をご確認ください。').catch(()=>{});
   }
 }
 async function decide(row) {
+  if(row.decision==='settings')return post('codex',row.thread,row.message);
   let text=row.decision==='expired'?'この承認は期限切れまたは処理済みのため無効です。':'公開を取り消しました。';
   if(row.decision==='publish'){
     try{

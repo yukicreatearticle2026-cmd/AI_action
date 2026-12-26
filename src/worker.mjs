@@ -12,9 +12,10 @@ if (agent==='gemini') {
   fs.writeFileSync(f,JSON.stringify(prefs));
 }
 
-function run(prompt) {
+function run(prompt,onModel=()=>{}) {
   const model=process.env.GEMINI_MODEL;
   if(agent==='gemini' && !/^gemini-[a-zA-Z0-9._-]+$/.test(model||'')) throw Error('MODEL');
+  if(agent==='gemini')onModel(model);
   const cmds={
     codex:['codex','exec','--skip-git-repo-check','--ephemeral','--sandbox','read-only','-c','features.shell_tool=false','-'],
     claude:['claude','-p','--output-format','json','--tools','','--no-session-persistence'],
@@ -25,26 +26,32 @@ function run(prompt) {
   return new Promise((resolve,reject)=>{
     const child=spawn(bin,args,{detached:true,stdio:['pipe','pipe','pipe']});
     const stop=()=>{try {process.kill(-child.pid,'SIGKILL')}catch{}};
-    const timer=setTimeout(stop,240000);
+    let timeout=false,quota=false;
+    const timer=setTimeout(()=>{timeout=true;stop()},240000);
     let out='';
     child.stdout.setEncoding('utf8').on('data',s=>{out+=s; if(out.length>500000) stop()});
-    child.stderr.resume();
+    // Do not forward CLI diagnostics, which can contain private data.
+    const isLimit=s=>/\b(?:rate_limit_error|quota_exceeded|usage_limit_reached|resource_exhausted)\b/i.test(s);
+    child.stderr.on('data',chunk=>{if(isLimit(chunk.toString()))quota=true});
     child.stdin.on('error',()=>{});
     child.stdin.end(agent==='gemini'?'':prompt);
     child.on('error',()=>reject(Error('CLI')));
     child.on('close',code=>{
       clearTimeout(timer);
       try {
-        if(code!==0) throw Error();
+        if(code!==0){quota ||= isLimit(out);throw Error()}
         let answer=out;
         if(agent!=='codex'){
           const r=JSON.parse(out);
-          if(r.is_error || (agent==='gemini' && r.status!=='SUCCESS')) throw Error();
+          if(r.is_error || (agent==='gemini' && r.status!=='SUCCESS')){
+            quota ||= isLimit(out);throw Error();
+          }
+          if(typeof r.model==='string' && /^[a-zA-Z0-9._-]{1,100}$/.test(r.model))onModel(r.model);
           answer=agent==='claude'?r.result:r.response;
         }
         if(!answer?.trim()) throw Error();
         resolve(answer.trim().slice(0,16000));
-      } catch { reject(Error('CLI')); }
+      } catch { reject(Error(timeout?'TIMEOUT':quota?'QUOTA':'CLI')); }
     });
   });
 }
@@ -60,9 +67,9 @@ if(process.argv[2]==='check'){
       let s='';
       req.setEncoding('utf8');
       for await(const chunk of req){s+=chunk;if(s.length>115000)throw Error('SIZE')}
-      res.end(await run(s));
+      res.end(await run(s,id=>res.setHeader('x-agent-model',id)));
     }catch(e){
-      res.writeHead(502).end(['MODEL','SIZE'].includes(e.message)?e.message:'CLI');
+      res.writeHead(502).end(['MODEL','SIZE','TIMEOUT','QUOTA'].includes(e.message)?e.message:'CLI');
     }finally{busy=false}
   }).listen(path,()=>console.log(agent+' ready'));
 }

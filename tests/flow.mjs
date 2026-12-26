@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
 const dir=fs.mkdtempSync('./.flow-');
 const root=fs.realpathSync(dir);
 const children=[];
@@ -12,7 +13,8 @@ process.on('exit',()=>{
  for(const c of children)c.kill();
  fs.rmSync(dir,{recursive:true,force:true});
 });
-for(const file of ['github','store','team','bridge','worker']){
+for(const file of ['profiles.json','skills.sql'])fs.copyFileSync('src/'+file,dir+'/'+file);
+for(const file of ['skills','github','store','team','bridge','worker']){
  let s=fs.readFileSync('src/'+file+'.mjs','utf8')
   .replaceAll('/bus/',root+'/bus/').replaceAll("'/state/'",JSON.stringify(root+'/'))
  .replaceAll("'/state/worker.sock'","process.env.SOCKET");
@@ -26,8 +28,8 @@ for(const agent of roles){
  process.env[key+'_APP_TOKEN']='xapp-'+agent;
  const binary=agent==='gemini'?'agy':agent;
  fs.mkdirSync(root+'/bus/'+agent,{recursive:true});
- const mock=agent==='codex'?'const q=fs.readFileSync(0,"utf8");console.log(q.includes("担当者の回答")&&q.includes("A1")&&q.includes("A2")?"統合OK":JSON.stringify({claude:"review",gemini:"check"}))':
- agent==='claude'?'console.log(JSON.stringify({result:"A1"}))':'console.log(JSON.stringify({status:"SUCCESS",response:"A2"}))';
+ const mock=agent==='codex'?'const q=fs.readFileSync(0,"utf8");if(!q.includes("担当者の回答")&&!q.includes("表の作成を担当"))process.exit(3);console.log(q.includes("担当者の回答")&&q.includes("A1")&&q.includes("A2")?"統合OK":JSON.stringify({assignments:[{agent:"claude",task_type:"review",reason:"仕様確認",instruction:"review"},{agent:"gemini",task_type:"summary",reason:"要点整理",instruction:"check"}]}))':
+ agent==='claude'?'console.log(JSON.stringify({result:"A1"}))':'const p=process.argv.at(-1);if(p.includes("!save")||p.includes("スレッド")||!p.includes("check"))process.exit(2);console.log(JSON.stringify({status:"SUCCESS",response:"A2"}))';
  fs.writeFileSync(root+'/'+binary,'#!/usr/bin/env node\nconst fs=require("node:fs");'+mock,{mode:0o700});
  const child=spawn(process.execPath,[dir+'/worker.mjs'],{env:{...process.env,AGENT:agent,PATH:root+':'+process.env.PATH,HOME:root,GEMINI_MODEL:'gemini-test',SOCKET:root+'/bus/'+agent+'/worker.sock'},stdio:['ignore','pipe','inherit']});
  children.push(child);
@@ -52,14 +54,23 @@ globalThis.fetch=async(url,options)=>{
    console.log(msg);
    if(msg==='統合OK')done=true;
    if(body.blocks[1]){
-     assert.ok(done);
-     assert.match(msg,/公開リポジトリ/);
-     approved=true;
      const action=body.blocks[1].elements[0];
+     if(action.action_id==='skill_accept'){
+       assert.ok(!approved && !done);assert.match(msg,/得意分野/);
+     }else{
+       assert.ok(done);assert.match(msg,/公開リポジトリ/);approved=true;
+     }
      ws.emit({type:'interactive',envelope_id:'ack2',payload:{type:'block_actions',user:{id:'U1'},team:{id:'T1'},channel:{id:'C1'},message:{thread_ts:'123'},actions:[action]}});
    }
    if(msg.startsWith('GitHubに公開しました。')){
      assert.equal(puts,1);assert.match(msg,/AI_action\/blob\/1{40}\/artifacts\//);
+     const db=new DatabaseSync(root+'/T1-C1-U1.db',{readOnly:true});
+     assert.equal(db.prepare('SELECT count(*) AS n FROM agent_skills').get().n,12);
+     const rows=db.prepare("SELECT * FROM agent_runs WHERE job_id='e1'").all();
+     assert.equal(rows.length,4);
+     assert.equal(rows.find(r=>r.agent==='gemini').model,'gemini-test');
+     assert.equal(rows.find(r=>r.agent==='claude').reason,'仕様確認');
+     db.close();
      clearTimeout(fail);console.log('flow OK');process.exit(0);
    }
  }
@@ -72,6 +83,7 @@ globalThis.WebSocket=class {
  if(url==='codex'){
  ws=this;
  const m={type:'events_api',envelope_id:'ack1',payload:{team_id:'T1',event_id:'e1',event:{channel:'C1',type:'app_mention',user:'U1',text:'<@B1> !save レビュー',ts:'123'}}};
+ this.emit({...m,envelope_id:'ack-config1',payload:{...m.payload,event_id:'config',event:{...m.payload.event,text:'<@B1> !skills set gemini table 表の作成を担当'}}});
  this.emit(m);this.emit(m);
  }
  })}

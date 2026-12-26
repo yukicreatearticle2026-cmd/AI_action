@@ -26,9 +26,10 @@ case "${1:-help}" in
     for a in codex claude gemini; do
       echo "$a"; dc exec -T "$a" node /app/worker.mjs check || echo '認証・利用枠・モデルを要確認'
     done ;;
-  ask) shift; dc run --rm --no-deps -T bridge node /app/bridge.mjs local "$@" ;;
+  skills) shift; dc run --rm --no-deps -T bridge node /app/cli.mjs skills "$@" ;;
+  ask) shift; dc run --rm --no-deps -T bridge node /app/cli.mjs local "$@" ;;
   slack) test -s slack.env || { echo 'slack.env を設定してください'; exit 1; }; dc up -d; dc logs --tail=15 bridge ;;
   activity) dc exec -T bridge node /app/activity.mjs ;;
   stop) dc stop ;;
-  *) echo 'bash team build | login <AI> | model <ID> | status | check | ask <AI> <質問> | slack | activity | stop' ;;
+  *) echo 'bash team build | login <AI> | model <ID> | status | check | skills [list|set|remove|preference|mode|enable|disable|runs|rate|stats] | ask <AI> <質問> | slack | activity | stop' ;;
 esac

@@ -1,3 +1,4 @@
+import {Skills} from './skills.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
@@ -9,7 +10,7 @@ export function stateFile({TEAM_ID,CHANNEL_ID,OWNER_ID}){
 }
 
 export class Store {
-  constructor({TEAM_ID, OWNER_ID, CHANNEL_ID},clock=Date.now,file=':memory:'){
+  constructor({TEAM_ID, OWNER_ID, CHANNEL_ID},clock=Date.now,file=':memory:',{recover=true}={}){
     this.ids={TEAM_ID,OWNER_ID,CHANNEL_ID};
     this.clock=clock;
     this.db=new DatabaseSync(file);
@@ -27,8 +28,9 @@ export class Store {
         expiry INTEGER NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL,
         decided INTEGER, actor TEXT, url TEXT, job_id TEXT REFERENCES jobs(id));
       CREATE INDEX IF NOT EXISTS by_state ON publications(status,expiry);
-      UPDATE jobs SET status='interrupted' WHERE status='running';
     `);
+    this.skills=new Skills(this.db,clock);
+    if(recover)this.db.exec("UPDATE jobs SET status='interrupted' WHERE status='running'");
     this.expire();
   }
   close(){this.db.close()}
@@ -50,6 +52,9 @@ export class Store {
   finish(job,result){
     this.db.prepare("UPDATE jobs SET status='done', result=? WHERE id=? AND status='running'").run(result,job.id);
   }
+  managed(job){
+    this.db.prepare("UPDATE jobs SET status='settings' WHERE id=? AND status='running'").run(job.id);
+  }
   fail(job){
     this.db.prepare("UPDATE jobs SET status='failed' WHERE id=? AND status='running'").run(job.id);
   }
@@ -64,12 +69,16 @@ export class Store {
     return token;
   }
   expire(){
+    this.db.prepare("UPDATE skill_requests SET status='expired' WHERE status='pending' AND expiry<=?").run(this.clock());
     this.db.prepare("UPDATE publications SET status='expired' WHERE status='pending' AND expiry<=?").run(this.clock());
   }
   consume(p){
     const action=p.actions?.[0],thread=p.message?.thread_ts||p.container?.thread_ts;
-    if(p.type!=='block_actions'||!thread||!this.allowed(p.team?.id,p.user?.id,p.channel?.id)||
-      !['publish','reject'].includes(action?.action_id)||!action.value)return;
+    if(p.type!=='block_actions'||!thread||!this.allowed(p.team?.id,p.user?.id,p.channel?.id)||!action?.value)return;
+    if(['skill_accept','skill_cancel'].includes(action.action_id)){
+      return {thread,decision:'settings',message:this.skills.decide(thread,action.value,p.user.id,action.action_id==='skill_accept')};
+    }
+    if(!['publish','reject'].includes(action.action_id))return;
     const now=this.clock();
     const row=this.db.prepare(`UPDATE publications SET status=?,decided=?,actor=?
       WHERE token=? AND thread=? AND status='pending' AND expiry>? RETURNING *`)

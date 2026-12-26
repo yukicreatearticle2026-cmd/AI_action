@@ -2,10 +2,15 @@ import test from 'node:test';
 import fs from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
-import {collaborate} from '../src/team.mjs';
+import {collaborate as runWithSkills} from '../src/team.mjs';
 import {Store,getInput} from '../src/store.mjs';
 import {artifactPath,publish,repo,findPublication} from '../src/github.mjs';
 const make=clock=>new Store({TEAM_ID:'T1',CHANNEL_ID:'C1',OWNER_ID:'U1'},clock);
+const collaborate=async(who,q,call,report)=>{
+ const store=make();
+ try{return await runWithSkills(who,q,call,report,{skills:store.skills})}
+ finally{store.close()}
+};
 const event={team_id:'T1',event_id:'Ev1',event:{type:'app_mention',channel:'C1',user:'U1',text:'<@B1> 設計を検証',ts:'1'}};
 const accept=(s,over={})=>s.accept('codex','B1',{...event,event:{...event.event,...over}});
 test('本人、チャンネル、ワークスペース、メンションの検査と再配信',()=>{
@@ -33,7 +38,7 @@ test('Codexが委任と統合を行う',async()=>{
  const trace=[];
  const r=await collaborate('codex','例',async (a,p)=>{
   trace.push(a);if(a!=='codex')return a+'結果';
-  if(trace.length===1)return '{"claude":"レビュー","gemini":"調査"}';
+  if(trace.length===1)return '{"assignments":[{"agent":"claude","instruction":"レビュー"},{"agent":"gemini","instruction":"調査"}]}';
   assert.match(p,/claude結果/);assert.match(p,/gemini結果/);return '完了';
  },async()=>{});
  assert.equal(r,'完了');assert.deepEqual(trace,['codex','claude','gemini','codex']);
@@ -43,7 +48,7 @@ test('直接依頼は再委任しない',async()=>{
 });
 test('失敗した担当を明示する',async()=>{
  const out=await collaborate('codex','例',async(a,p)=>{
- if(a==='claude')throw Error();return p.includes('担当者の回答')?'未確認':'{"claude":"例"}'
+ if(a==='claude')throw Error();return p.includes('担当者の回答')?'未確認':'{"assignments":[{"agent":"claude","instruction":"例"}]}'
  },async()=>{});assert.match(out,/claude/);
 });
 test('入力ディレクトリ外を読まない',()=>{
