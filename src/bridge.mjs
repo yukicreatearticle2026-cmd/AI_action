@@ -16,15 +16,29 @@ async function api(token,method,body={}) {
   return r;
 }
 const plain=text=>({type:'plain_text',text,emoji:false});
-async function post(who,thread,text,extra=[]) {
+// Serialize posts per bot, including parallel instructions and long replies.
+function post(who,thread,text,extra=[],recipient=null){
+  const b=bots[who];
+  const pending=(b.pending||Promise.resolve()).then(async()=>{
+    const wait=(b.lastPost||0)+1100-Date.now();
+    if(wait>0)await delay(wait);
+    return deliver(who,thread,text,extra,recipient);
+  });
+  b.pending=pending.catch(()=>{});
+  return pending;
+}
+async function deliver(who,thread,text,extra,recipient) {
   const chars=Array.from(text);
   let posted;
   for(let i=0;i<chars.length;i+=2500) {
     if(i)await delay(1100);
     const part=chars.slice(i,i+2500).join('');
+    const mention=!i&&recipient?'<@'+recipient+'>':'';
+    const prefix=mention?[{type:'section',text:{type:'mrkdwn',text:mention,verbatim:true}}]:[];
+    bots[who].lastPost=Date.now();
     posted=await api(bots[who].token,'chat.postMessage',{
-      channel:env.CHANNEL_ID,thread_ts:thread,text:'AI チームからの返信',unfurl_links:false,unfurl_media:false,
-      blocks:[{type:'section',text:plain(part)},...(i+2500>=chars.length?extra:[])]
+      channel:env.CHANNEL_ID,thread_ts:thread,text:mention||'AI チームからの返信',unfurl_links:false,unfurl_media:false,
+      blocks:[...prefix,{type:'section',text:plain(part)},...(i+2500>=chars.length?extra:[])]
     });
   }
   return posted?.ts;
@@ -72,12 +86,24 @@ async function run(job){
       return;
     }
     const status=progress(who,thread);
+    const dialog=who==='codex'?store.dialog(job,async(from,to,body)=>{
+      const id=bots[to].id;
+      if(!id||!bots[from].id||id===bots[from].id)throw Error('Slack bot unavailable');
+      const ts=await post(from,thread,body,[],id);
+      if(!ts)throw Error('Slack missing timestamp');
+      return ts;
+    }):null;
     const context=()=>'スレッドの過去のやりとり\n'+store.history(thread)+'\n今回の依頼\n'+question+getInput(question);
-    const answer=await collaborate(who,question,ask,status.report,{skills:store.skills,jobId:job.id,context})
+    const answer=await collaborate(who,question,ask,status.report,{skills:store.skills,jobId:job.id,context,dialog})
       .finally(status.flush);
     await delay(1100);
-    await say(answer);
-    store.finish(job,answer);
+    if(dialog){
+      await post(who,thread,answer,[],env.OWNER_ID);
+      dialog.finish(answer);
+    }else{
+      await say(answer);
+      store.finish(job,answer);
+    }
     if(/(^|\s)!save(\s|$)/.test(question)){
       if(!env.GITHUB_TOKEN){
         await say('GitHubへの公開は未設定です。slack.env の GITHUB_TOKEN を設定し、bridge を再作成してください。');
@@ -129,6 +155,8 @@ async function connect(who){
     try{
       const auth=await api(b.token,'auth.test');
       if(auth.team_id!==env.TEAM_ID)throw Error('workspace');
+      if(!/^[A-Z0-9]+$/.test(auth.user_id||''))throw Error('bot identity');
+      b.id=auth.user_id;
       const {url}=await api(b.app,'apps.connections.open');
       await new Promise(resolve=>{
         const ws=new WebSocket(url);

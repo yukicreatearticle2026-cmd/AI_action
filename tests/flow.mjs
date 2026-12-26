@@ -39,6 +39,7 @@ for(const agent of roles){
 const {ask}=await import(root+'/team.mjs');
 await assert.rejects(ask('gemini','test-error'),{message:'gemini AUTH'});
 let done=false,approved=false,puts=0,updates=0,started=false;
+const ids={codex:'B1',claude:'B2',gemini:'B3'},sent=[];
 let latest='';
 globalThis.fetch=async(url,options)=>{
  if(url.startsWith('https://api.github.com/')){
@@ -62,7 +63,17 @@ globalThis.fetch=async(url,options)=>{
  }
  if(url.endsWith('chat.postMessage')){
    assert.equal(body.thread_ts,'123');
-   const msg=body.blocks[0].text.text;
+   if(body.text.startsWith('<@')){
+     assert.equal(body.blocks[0].text.text,body.text);
+     assert.equal(body.blocks[0].text.type,'mrkdwn');
+     assert.equal(body.blocks[1].text.type,'plain_text');
+     const item=role+' '+body.text+' '+body.blocks[1].text.text;
+     sent.push(item);
+     if(body.text!=='<@U1>')return {json:async()=>({ok:true,ts:String(sent.length)})};
+     assert.equal(item,'codex <@U1> 統合OK');
+     assert.deepEqual(sent.slice(0,-1).sort(),['claude <@B1> A1','codex <@B2> review','codex <@B3> check','gemini <@B1> A2']);
+   }
+   const msg=body.blocks.at(body.text.startsWith('<@')?1:0).text.text;
    console.log(msg);
    if(msg.startsWith('codex 依頼の分析')){
      assert.ok(!started);started=true;
@@ -76,7 +87,7 @@ globalThis.fetch=async(url,options)=>{
      assert.doesNotMatch(latest,/A1|A2/);
      done=true;
    }
-   if(body.blocks[1]){
+   if(body.blocks[1]?.type==="actions"){
      const action=body.blocks[1].elements[0];
      if(action.action_id==='skill_accept'){
        assert.ok(!approved && !done);assert.match(msg,/得意分野/);
@@ -91,13 +102,14 @@ globalThis.fetch=async(url,options)=>{
      assert.equal(db.prepare('SELECT count(*) AS n FROM agent_skills').get().n,12);
      const rows=db.prepare("SELECT * FROM agent_runs WHERE job_id='e1'").all();
      assert.equal(rows.length,4);
+     assert.equal(db.prepare('SELECT count(*) n FROM exchanges').get().n,4);
      assert.equal(rows.find(r=>r.agent==='gemini').model,'gemini-test');
      assert.equal(rows.find(r=>r.agent==='claude').reason,'仕様確認');
      db.close();
      clearTimeout(fail);console.log('flow OK');process.exit(0);
    }
  }
- return {json:async()=>({ok:true,url:role,team_id:'T1',user_id:'B1'})};
+ return {json:async()=>({ok:true,url:role,team_id:'T1',user_id:ids[role]})};
 };
 let ws;
 globalThis.WebSocket=class {

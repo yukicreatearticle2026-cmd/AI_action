@@ -21,6 +21,9 @@ export class Store {
       PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS jobs (
         id TEXT PRIMARY KEY, thread TEXT, who TEXT, question TEXT, status TEXT, result TEXT);
+      CREATE TABLE IF NOT EXISTS exchanges (
+        job_id TEXT NOT NULL REFERENCES jobs(id), sender TEXT NOT NULL,
+        recipient TEXT NOT NULL, body TEXT NOT NULL, slack_ts TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS job_thread ON jobs(thread,status);
       CREATE INDEX IF NOT EXISTS job_queue ON jobs(status);
       CREATE TABLE IF NOT EXISTS publications (
@@ -48,6 +51,32 @@ export class Store {
     return this.db.prepare(`UPDATE jobs SET status='running' WHERE rowid=(
       SELECT rowid FROM jobs WHERE status='queued' ORDER BY rowid LIMIT 1
     ) RETURNING *`).get();
+  }
+  dialog(job,send){
+    const since=this.db.prepare('SELECT max(rowid) AS n FROM jobs').get().n;
+    const used=new Set();
+    return {
+      send:async(from,to,text)=>{
+        const ts=await send(from,to,text);
+        this.db.prepare('INSERT INTO exchanges VALUES(?,?,?,?,?)').run(job.id,from,to,text,ts);
+      },
+      additions:()=>{
+        const rows=this.db.prepare(`SELECT id,question FROM jobs WHERE thread=? AND who='codex'
+          AND status='queued' AND rowid>? ORDER BY rowid LIMIT 10`).all(job.thread,since);
+        const lines=[];
+        for(const r of rows){
+          if(used.has(r.id))continue;
+          if(r.question.includes('!')||r.question.length>1500)break;
+          used.add(r.id);
+          lines.push(r.question);
+        }
+        return lines.join('\n');
+      },
+      finish:result=>this.skills.transaction(()=>{
+        this.finish(job,result);
+        for(const id of used)this.db.prepare("UPDATE jobs SET status='included',result=? WHERE id=? AND status='queued'").run(job.id,id);
+      })
+    };
   }
   finish(job,result){
     this.db.prepare("UPDATE jobs SET status='done', result=? WHERE id=? AND status='running'").run(result,job.id);

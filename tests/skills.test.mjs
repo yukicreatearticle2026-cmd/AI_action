@@ -198,3 +198,48 @@ test('診断コードの分類とホワイトリスト',async()=>{
   assert.equal(safeCode('AUTH extra'),'UNKNOWN');
   assert.equal(safeCode('BUSY'),'BUSY');
 });
+
+test('Slack は本人の途中指示を統合し、再依頼は回答済みの担当に一巡だけ',async t=>{
+  const {store,skills}=fixture(t);
+  const add=(id,text,thread_ts='root')=>store.accept('codex','B1',{event_id:id,team_id:'T1',
+    event:{type:'app_mention',user:'U1',channel:'C1',ts:id,thread_ts,text:'<@B1> '+text}});
+  add('a','要約');
+  const job=store.next();
+  const sent=[];
+  const dialog=store.dialog(job,async(from,to,text)=>{
+    sent.push([from,to,text]);return String(sent.length);
+  });
+  let rounds=0;
+  const call=async(a,p)=>{
+    if(a==='gemini'){
+      assert.doesNotMatch(p,/本人追記|別スレッド/);
+      if(sent.length===1){
+        add('b','本人追記');
+        add('c','別スレッド','other');
+        add('d','!save 重要');
+      }
+      return '資料案';
+    }
+    if(a!=='codex')throw Error('unexpected');
+    rounds++;
+    if(rounds===1)return plan(task);
+    assert.match(p,/本人追記/);assert.doesNotMatch(p,/別スレッド|!save 重要/);
+    if(rounds===2)return plan({...task,instruction:'追加作業'},task,{...task,agent:'claude'});
+    return '報告';
+  };
+  const result=await collaborate('codex','要約',call,null,{skills,dialog,jobId:job.id});
+  dialog.finish(result);
+  assert.equal(result,'報告');
+  assert.deepEqual(sent,[['codex','gemini',task.instruction],['gemini','codex','資料案'],
+    ['codex','gemini','追加作業'],['gemini','codex','資料案']]);
+  assert.equal(store.next().id,'c');assert.equal(store.next().id,'d');assert.equal(store.next(),undefined);
+  store.close();
+});
+
+test('Slack の指示投稿に失敗した場合は委任を実行しない',async t=>{
+  const {store,skills}=fixture(t);
+  const agents=[];
+  const dialog={send:async()=>{throw Error('Slack unavailable')}};
+  await assert.rejects(collaborate('codex','例',async a=>{agents.push(a);return plan(task)},null,{skills,dialog}),/Slack unavailable/);
+  assert.deepEqual(agents,['codex']);store.close();
+});
