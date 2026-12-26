@@ -1,3 +1,4 @@
+import {slackBlocks} from './slack-text.mjs';
 import {repo,artifactPath,publish,findPublication} from './github.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Store,getInput,stateFile} from './store.mjs';
@@ -28,17 +29,21 @@ function post(who,thread,text,extra=[],recipient=null){
   return pending;
 }
 async function deliver(who,thread,text,extra,recipient) {
-  const chars=Array.from(text);
+  const pages=[];
+  if(recipient!==null)pages.push(...slackBlocks(text));
+  else{
+    const chars=Array.from(text);
+    for(let i=0;i<chars.length;i+=2500)pages.push({type:'section',text:plain(chars.slice(i,i+2500).join(''))});
+  }
   let posted;
-  for(let i=0;i<chars.length;i+=2500) {
+  for(const [i,page] of pages.entries()) {
     if(i)await delay(1100);
-    const part=chars.slice(i,i+2500).join('');
     const mention=!i&&recipient?'<@'+recipient+'>':'';
     const prefix=mention?[{type:'section',text:{type:'mrkdwn',text:mention,verbatim:true}}]:[];
     bots[who].lastPost=Date.now();
     posted=await api(bots[who].token,'chat.postMessage',{
       channel:env.CHANNEL_ID,thread_ts:thread,text:mention||'AI チームからの返信',unfurl_links:false,unfurl_media:false,
-      blocks:[...prefix,{type:'section',text:plain(part)},...(i+2500>=chars.length?extra:[])]
+      blocks:[...prefix,page,...(i===pages.length-1?extra:[])]
     });
   }
   return posted?.ts;
@@ -101,7 +106,7 @@ async function run(job){
       await post(who,thread,answer,[],env.OWNER_ID);
       dialog.finish(answer);
     }else{
-      await say(answer);
+      await post(who,thread,answer,[],'');
       store.finish(job,answer);
     }
     if(/(^|\s)!save(\s|$)/.test(question)){

@@ -14,7 +14,7 @@ process.on('exit',()=>{
  fs.rmSync(dir,{recursive:true,force:true});
 });
 for(const file of ['profiles.json','skills.sql'])fs.copyFileSync('src/'+file,dir+'/'+file);
-for(const file of ['diagnostics','skills','github','store','team','bridge','worker']){
+for(const file of ['slack-text','diagnostics','skills','github','store','team','bridge','worker']){
  let s=fs.readFileSync('src/'+file+'.mjs','utf8')
   .replaceAll('/bus/',root+'/bus/').replaceAll("'/state/'",JSON.stringify(root+'/'))
  .replaceAll("'/state/worker.sock'","process.env.SOCKET");
@@ -66,14 +66,14 @@ globalThis.fetch=async(url,options)=>{
    if(body.text.startsWith('<@')){
      assert.equal(body.blocks[0].text.text,body.text);
      assert.equal(body.blocks[0].text.type,'mrkdwn');
-     assert.equal(body.blocks[1].text.type,'plain_text');
-     const item=role+' '+body.text+' '+body.blocks[1].text.text;
+     assert.equal(body.blocks[1].type,'rich_text');
+     const item=role+' '+body.text+' '+body.blocks[1].elements[0].elements[0].text.trim();
      sent.push(item);
      if(body.text!=='<@U1>')return {json:async()=>({ok:true,ts:String(sent.length)})};
      assert.equal(item,'codex <@U1> 統合OK');
      assert.deepEqual(sent.slice(0,-1).sort(),['claude <@B1> A1','codex <@B2> review','codex <@B3> check','gemini <@B1> A2']);
    }
-   const msg=body.blocks.at(body.text.startsWith('<@')?1:0).text.text;
+   const msg=body.text.startsWith('<@')?body.blocks[1].elements[0].elements[0].text.trim():body.blocks[0].text.text;
    console.log(msg);
    if(msg.startsWith('codex 依頼の分析')){
      assert.ok(!started);started=true;
