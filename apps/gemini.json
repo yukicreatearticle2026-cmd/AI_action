@@ -1,10 +1,10 @@
 {
   "display_information": {
-    "name": "Gemini Local"
+    "name": "Draft Bot"
   },
   "features": {
     "bot_user": {
-      "display_name": "Gemini",
+      "display_name": "draft-bot",
       "always_online": false
     }
   },
