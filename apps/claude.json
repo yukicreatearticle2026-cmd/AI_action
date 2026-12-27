@@ -1,10 +1,10 @@
 {
   "display_information": {
-    "name": "Claude Local"
+    "name": "Review Bot"
   },
   "features": {
     "bot_user": {
-      "display_name": "Claude",
+      "display_name": "review-bot",
       "always_online": false
     }
   },

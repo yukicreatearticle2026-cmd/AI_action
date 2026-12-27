@@ -98,7 +98,7 @@ async function run(job){
       return;
     }
     const app=/(^|\s)!app(\s|$)/.test(question)?appCommand(question):null;
-    if(app&&who!=='codex')throw new AppError('アプリの作成は @Codex に依頼してください。');
+    if(app&&who!=='codex')throw new AppError('アプリの作成は @lead-bot に依頼してください。');
     if(app&&!env.GITHUB_APP_TOKEN)throw new AppError('slack.env に GITHUB_APP_TOKEN を設定して bridge を再作成してください。');
     const previous=app&&store.apps.get(app.name);
     const status=progress(who,thread);
