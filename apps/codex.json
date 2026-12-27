@@ -1,10 +1,10 @@
 {
   "display_information": {
-    "name": "Codex Local"
+    "name": "Team Lead Bot"
   },
   "features": {
     "bot_user": {
-      "display_name": "Codex",
+      "display_name": "lead-bot",
       "always_online": false
     }
   },
