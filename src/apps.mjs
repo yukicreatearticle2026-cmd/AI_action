@@ -12,7 +12,7 @@ function validName(name){
 }
 export function appCommand(question){
   const m=question.match(/^!app\s+(\S+)\s+([\s\S]+)$/);
-  check(m&&m[2].trim()&&!/(^|\s)!(save|file=|app\b|skills\b)/.test(m[2]),'使い方　@Codex !app todo-list タスク管理アプリを作成（他のコマンドと併用不可）');
+  check(m&&m[2].trim()&&!/(^|\s)!(save|file=|app\b|skills\b)/.test(m[2]),'使い方　@lead-bot !app todo-list タスク管理アプリを作成（他のコマンドと併用不可）');
   validName(m[1]);
   return {name:m[1],request:m[2].trim()};
 }
